@@ -1,0 +1,39 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="background:#111;color:#ddd;font:12px/1.4 monospace;padding:10px;white-space:pre-wrap;word-break:break-all"><b>Engine lab v3</b> (real EDOPro core, in your browser)
+<div id="o"></div>
+<script type="module">
+const o=document.getElementById('o'),J=x=>JSON.stringify(x,(k,v)=>typeof v=='bigint'?String(v):v);
+const log=(...a)=>{o.append(a.map(x=>typeof x=='string'?x:J(x)).join(' ')+'\n')};
+try{
+  const m=await import('./engine/dist/index.js'),cc=m.default;
+  const lib=await cc({sync:true});
+  const cards=await(await fetch('engine/cards.json')).json(),scripts=await(await fetch('engine/scripts.json')).json();
+  log('cards:',Object.keys(cards).length,'scripts:',Object.keys(scripts).length);
+  log('ENUM OcgProcessResult',m.OcgProcessResult);log('ENUM OcgResponseType',m.OcgResponseType);
+  log('ENUM SelectIdleCMDAction',m.SelectIdleCMDAction);log('ENUM SelectBattleCMDAction',m.SelectBattleCMDAction);
+  log('ENUM OcgMessageType',m.OcgMessageType);
+  const stub='local s,id=GetID()\nfunction s.initial_effect(c)\nend';
+  const handle=lib.createDuel({flags:m.OcgDuelMode.MODE_MR5,seed:[1n,2n,3n,4n],
+    team1:{drawCountPerTurn:1,startingDrawCount:5,startingLP:8000},team2:{drawCountPerTurn:1,startingDrawCount:5,startingLP:8000},
+    cardReader:c=>cards[c]||null,
+    scriptReader:n=>{const b=n.split('/').pop();return scripts[b]??(/^c\d+\.lua$/.test(b)?stub:'')},
+    errorHandler:(t,x)=>log('core says:',t,x)});
+  const dk=[46986414,89631139,74677422,70781052,6368038,40640057,12580477,55144522];
+  for(const team of[0,1])for(let i=0;i<40;i++)lib.duelNewCard(handle,{team,duelist:0,code:dk[i%dk.length],controller:team,location:m.OcgLocation.DECK,sequence:0,position:m.OcgPosition.FACEDOWN_DEFENSE});
+  await lib.startDuel(handle);
+  const names=m.ocgMessageTypeStrings,nameOf=t=>(names&&names[t])||t;
+  const run=async()=>{const seen=[];for(let i=0;i<400;i++){const st=await lib.duelProcess(handle),ms=lib.duelGetMessage(handle);ms.forEach(x=>seen.push(x));if(st!==m.OcgProcessResult.CONTINUE)return{st,seen}}return{st:'limit',seen}};
+  let r=await run();log('first stop, status',r.st,'| messages seen:',r.seen.map(x=>nameOf(x.type)).join(','));
+  const prompt=r.seen[r.seen.length-1];log('PROMPT (full):',prompt);
+  const RT=m.OcgResponseType,A=m.SelectIdleCMDAction,k=(E,re)=>Object.keys(E).find(x=>isNaN(x)&&re.test(x));
+  const rk=k(RT,/IDLE/i),ak=k(A,/END/i);log('using response type key',rk,'and action key',ak);
+  const tries=[{type:RT[rk],action:A[ak],index:null},{type:RT[rk],action:A[ak]},{type:RT[rk],command:A[ak],index:0}];
+  for(const [i,resp] of tries.entries()){
+    try{lib.duelSetResponse(handle,resp);r=await run();const retry=r.seen.some(x=>/RETRY/i.test(String(nameOf(x.type))));
+      log('candidate',i,J(resp),'->',retry?'RETRY (rejected)':'ACCEPTED','| next messages:',r.seen.map(x=>nameOf(x.type)).join(','));
+      if(!retry){log('NEXT PROMPT (full):',r.seen[r.seen.length-1]);break}}
+    catch(e){log('candidate',i,'threw:',e.message)}
+  }
+  log('DONE: screenshot this page (scroll to the end)');
+}catch(e){log('FAILED at:',e.message);log(e.stack||'')}
+</script>
