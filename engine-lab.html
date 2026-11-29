@@ -1,0 +1,71 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="background:#111;color:#ddd;font:12px/1.4 monospace;padding:10px;white-space:pre-wrap;word-break:break-all"><b>Engine lab v7</b> (bot plays a full duel on the real core) <button id="cp" style="font:14px sans-serif;padding:6px 12px">Copy log</button>
+<div id="o"></div>
+<script type="module">
+const o=document.getElementById('o'),J=x=>JSON.stringify(x,(k,v)=>typeof v=='bigint'?String(v):v);
+const log=(...a)=>{o.append(a.map(x=>typeof x=='string'?x:J(x)).join(' ')+'\n')};
+document.getElementById('cp').onclick=()=>navigator.clipboard.writeText(o.textContent).then(()=>alert('copied'));
+try{
+  const m=await import('./engine/dist/index.js'),lib=await m.default({sync:true});
+  const cards=await(await fetch('engine/cards.json')).json(),scripts=await(await fetch('engine/scripts.json')).json();
+  log('card data:',J(cards[40640057]),J(cards[41392891]),J(cards[46986414]));
+  const miss=new Set(),isC=k=>/^c\d+\.lua$/.test(k);
+  log('scripts.json: total',Object.keys(scripts).length,'| card scripts',Object.keys(scripts).filter(isC).length,'| cards.json total',Object.keys(cards).length);
+  log('non-card scripts:',J(Object.keys(scripts).filter(k=>!isC(k))).slice(0,900));
+  const noScr=Object.entries(cards).filter(([c,d])=>!scripts['c'+c+'.lua']&&!(d.type&0x10)&&!(d.type&0x4000)).map(([c,d])=>[+c,d.type]);
+  const cnt=f=>noScr.filter(([c,t])=>f(t)).length;
+  log('cards with NO script that need one:',noScr.length,'| spells',cnt(t=>t&2),'| traps',cnt(t=>t&4),'| effect monsters',cnt(t=>t&0x20),'| extra deck',cnt(t=>t&(0x40|0x2000|0x800000|0x4000000)),'| ritual',cnt(t=>t&0x80));
+  log('first 40 codes:',J(noScr.slice(0,40).map(x=>x[0])));
+  const stub='local s,id=GetID()\nfunction s.initial_effect(c)\nend',errs={};
+  const handle=lib.createDuel({flags:m.OcgDuelMode.MODE_MR5,seed:[5n,6n,7n,8n],
+    team1:{drawCountPerTurn:1,startingDrawCount:5,startingLP:8000},team2:{drawCountPerTurn:1,startingDrawCount:5,startingLP:8000},
+    cardReader:c=>{const d=cards[c];return d?{...d,race:BigInt(d.race||0)}:null},
+    scriptReader:n=>{const b=n.split('/').pop();if(scripts[b]!==undefined)return scripts[b];miss.add(b);return /^c[1-9]\d*\.lua$/.test(b)?stub:''},
+    errorHandler:(t,x)=>{const k=String(x).slice(0,90);errs[k]=(errs[k]||0)+1}});
+  // global script libraries must be loaded by us (they define GetID etc.)
+  const G=['constant.lua','archetype_setcode_constants.lua','card_counter_constants.lua','utility.lua','cards_specific_functions.lua','deprecated_functions.lua'].filter(n=>scripts[n]);
+  let sig='(handle,name,code)';
+  for(const n of G){let r;try{r=lib.loadScript(handle,n,scripts[n])}catch(e){sig='(handle,code,name)';try{r=lib.loadScript(handle,scripts[n],n)}catch(e2){r='threw '+e2.message}}log('loadScript',n,'->',r)}
+  log('loadScript signature used:',sig);
+  const dk=[46986414,89631139,74677422,70781052,6368038,40640057,12580477,55144522,28279543,41392891];
+  for(const team of[0,1])for(let i=0;i<40;i++)lib.duelNewCard(handle,{team,duelist:0,code:dk[i%dk.length],controller:team,location:m.OcgLocation.DECK,sequence:0,position:m.OcgPosition.FACEDOWN_DEFENSE});
+  await lib.startDuel(handle);
+  const MT=m.OcgMessageType,RT=m.OcgResponseType,SA=m.SelectIdleCMDAction,SB=m.SelectBattleCMDAction,OL=m.OcgLocation,OP=m.OcgPosition,nm=t=>MT[t]||t;
+  const run=async()=>{const seen=[];for(let i=0;i<500;i++){const st=await lib.duelProcess(handle),ms=lib.duelGetMessage(handle);seen.push(...ms);if(st!==m.OcgProcessResult.CONTINUE)return{st,seen}}return{st:'limit',seen}};
+  const place=(p,type)=>{const k=p.field_mask>>>0;let loc=OL.MZONE,seq=-1;for(let i=0;i<5;i++)if(!(k&(1<<i))){seq=i;break}
+    if(seq<0){loc=OL.SZONE;for(let i=0;i<5;i++)if(!(k&(1<<(8+i)))){seq=i;break}}
+    const pl={player:p.player,location:loc,sequence:seq};return[{type,places:[pl]},{type,place:pl},{type,...pl}]};
+  const cand=p=>{switch(p.type){
+    case MT.SELECT_IDLECMD:{for(const [k,a] of[['activates',SA.SELECT_ACTIVATE],['summons',SA.SELECT_SUMMON],['spell_sets',SA.SELECT_SPELL_SET],['monster_sets',SA.SELECT_MONSTER_SET]])if(p[k]&&p[k].length)return[{type:RT.SELECT_IDLECMD,action:a,index:0}];
+      return[{type:RT.SELECT_IDLECMD,action:p.to_bp?SA.TO_BP:SA.TO_EP,index:null}]}
+    case MT.SELECT_BATTLECMD:{const at=p.attacks&&p.attacks.length;return[{type:RT.SELECT_BATTLECMD,action:at?SB.SELECT_BATTLE:SB.TO_EP,index:at?0:null}]}
+    case MT.SELECT_PLACE:return place(p,RT.SELECT_PLACE);
+    case MT.SELECT_DISFIELD:return place(p,RT.SELECT_DISFIELD);
+    case MT.SELECT_POSITION:return[{type:RT.SELECT_POSITION,position:OP.FACEUP_ATTACK},{type:RT.SELECT_POSITION,position:OP.FACEUP_DEFENSE}];
+    case MT.SELECT_YESNO:return[{type:RT.SELECT_YESNO,yes:false}];
+    case MT.SELECT_EFFECTYN:return[{type:RT.SELECT_EFFECTYN,yes:false}];
+    case MT.SELECT_OPTION:return[{type:RT.SELECT_OPTION,index:0}];
+    case MT.SELECT_CHAIN:return[{type:RT.SELECT_CHAIN,index:null},{type:RT.SELECT_CHAIN,index:0}];
+    case MT.SELECT_CARD:case MT.SELECT_TRIBUTE:{const t=p.type==MT.SELECT_CARD?RT.SELECT_CARD:RT.SELECT_TRIBUTE,n=Math.max(1,p.min||1),ix=[...Array(n).keys()];return[{type:t,indicies:ix},{type:t,indices:ix}]}
+    case MT.SELECT_UNSELECT_CARD:return[{type:RT.SELECT_UNSELECT_CARD,index:null},{type:RT.SELECT_UNSELECT_CARD,index:0}];
+    default:return null}};
+  const KEY=new Set([MT.ATTACK,MT.BATTLE,MT.DAMAGE,MT.RECOVER,MT.LPUPDATE,MT.PAY_LPCOST,MT.MOVE,MT.POS_CHANGE,MT.WIN]);let kc=0;
+  const PROMPTS=new Set([10,11,12,13,14,15,16,18,19,20,21,22,23,24,25,26]),first=new Set(),tally={};
+  let r=await run(),n=0;
+  while(n<150){
+    r.seen.forEach(x=>{const k=nm(x.type);tally[k]=(tally[k]||0)+1});
+    r.seen.forEach(x=>{if(KEY.has(x.type)&&kc++<90)log('  msg',nm(x.type),J(x).slice(0,x.type==MT.BATTLE?450:220))});
+    const win=r.seen.find(x=>x.type==MT.WIN);if(win){log('WIN message:',win)}
+    if(r.st===m.OcgProcessResult.END){log('DUEL END');break}
+    const p=r.seen[r.seen.length-1];
+    if(!p||!PROMPTS.has(p.type)){log('stopped: last message is',nm(p&&p.type),J(p));break}
+    if(!first.has(p.type)){first.add(p.type);log('NEW PROMPT',nm(p.type),J(p).slice(0,700))}
+    const cs=cand(p);if(!cs){log('UNHANDLED prompt',nm(p.type));break}
+    let ok=false;
+    for(const [i,c] of cs.entries()){let rejected=false;try{lib.duelSetResponse(handle,c);r=await run();rejected=r.seen.some(x=>x.type==MT.RETRY)}catch(e){rejected=true;log('  threw:',e.message)}
+      if(!rejected){ok=true;log('#'+(++n),'P'+p.player,nm(p.type),'->',J(c).slice(0,120));break}else log('  rejected:',nm(p.type),J(c).slice(0,120))}
+    if(!ok){log('ALL CANDIDATES REJECTED for',nm(p.type));break}
+  }
+  log('script requests with NO file (silently empty):',J([...miss]).slice(0,900));log('message tally:',tally);log('engine errors (count):',errs);log('DONE: tap Copy log and paste it here');
+}catch(e){log('FAILED at:',e.message);log(e.stack||'')}
+</script>
