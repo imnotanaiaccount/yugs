@@ -1,0 +1,12 @@
+[build]
+  command = "node build_cards.mjs && node build_engine.mjs"
+  publish = "."
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# keeps downloaded card art between deploys so it is fetched only once
+[[plugins]]
+  package = "netlify-plugin-cache"
+  [plugins.inputs]
+    paths = ["cards"]

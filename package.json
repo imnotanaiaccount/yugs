@@ -1,0 +1,11 @@
+{
+  "name": "duel-monsters-legacy",
+  "private": true,
+  "devDependencies": {
+    "netlify-plugin-cache": "^1.0.3"
+  },
+  "optionalDependencies": {
+    "ocgcore-wasm": "^0.1.6",
+    "node-sqlite3-wasm": "^0.8.56"
+  }
+}
